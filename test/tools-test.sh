@@ -91,7 +91,7 @@ rm -f "$t/cache/models.db"   # the runs above kept one already
 if reasoning=yes run cache-first; then
   first=$(requests)
   [[ -s $t/cache/models.db ]] && pass "cache: omp's models.db was kept after the chat" ||
-    fail "cache: no models.db in the cache folder after the chat"
+    { fail "cache: no models.db in the cache folder after the chat"; grep 'uncensored:' "$t/out-cache-first" | sed 's/^/      /'; }
   if reasoning=yes run cache-second; then
     if (( first == 1 )); then
       echo "info  cache: this omp asked the model nothing extra on the first chat, so the second chat can't show the cache in use"

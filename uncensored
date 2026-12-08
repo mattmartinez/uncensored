@@ -269,9 +269,14 @@ cleanup() {
       kill -9 $pids 2>/dev/null
     fi
   fi
-  # keep omp's model cache for the next chat, if omp closed it (no -wal file left beside it)
-  if [[ -n $models_db && -s $models_db && ! -e ${models_db}-wal ]]; then
-    if mkdir -p "$CACHE" && cp "$models_db" "$CACHE/models.db.$$" && mv -f "$CACHE/models.db.$$" "$CACHE/models.db"; then
+  # Keep omp's model cache for the next chat, if omp finished writing it: no write-ahead log
+  # beside it (Linux), or an empty one (on macOS the file stays behind when omp closes it).
+  if [[ -n $models_db ]]; then
+    if [[ ! -s $models_db ]]; then
+      log "omp left no model cache to keep"
+    elif [[ -s ${models_db}-wal ]]; then
+      log "not keeping omp's model cache: omp didn't finish writing it (models.db-wal isn't empty)"
+    elif mkdir -p "$CACHE" && cp "$models_db" "$CACHE/models.db.$$" && mv -f "$CACHE/models.db.$$" "$CACHE/models.db"; then
       log "kept omp's model cache in $CACHE/models.db"
     else
       log "FAILED to keep omp's model cache in $CACHE; the next chat asks the model its thinking levels again"
@@ -332,17 +337,6 @@ if (( sel >= 0 )); then
     echo "        maxTokens: ${M_MAXT[sel]}"
   } > "$tmp/home/.omp/agent/models.yml"
   umask 022
-fi
-# The first time omp sees a model that thinks, it asks it which thinking levels it takes (6 to
-# 11 requests on omp 19.4.5) and remembers the answer in models.db. The home is thrown away, so
-# that one file is copied back in here and out again in cleanup. SAVE_SESSIONS=no keeps
-# nothing, this included.
-if (( sel >= 0 )) && [[ $mode == run && $SAVE_SESSIONS == yes ]]; then
-  models_db=$tmp/home/.omp/agent/models.db
-  if [[ -f $CACHE/models.db ]]; then
-    if cp "$CACHE/models.db" "$models_db"; then log "using omp's model cache from $CACHE/models.db"
-    else log "FAILED to copy $CACHE/models.db; omp asks the model its thinking levels again"; rm -f "$models_db"; fi
-  fi
 fi
 cwd=${start_dir:-$tmp/cwd}
 
@@ -534,6 +528,17 @@ if [[ $mode == check ]]; then
   exit "$rc"
 fi
 
+# The first time omp sees a model that thinks, it asks it which thinking levels it takes (6 to
+# 11 requests on omp 19.4.5) and remembers the answer in models.db. The home is thrown away, so
+# that one file is copied back in here and out again in cleanup. SAVE_SESSIONS=no keeps
+# nothing, this included.
+if [[ $SAVE_SESSIONS == yes ]]; then
+  models_db=$tmp/home/.omp/agent/models.db
+  if [[ -f $CACHE/models.db ]]; then
+    if cp "$CACHE/models.db" "$models_db"; then log "using omp's model cache from $CACHE/models.db"
+    else log "FAILED to copy $CACHE/models.db; omp asks the model its thinking levels again"; rm -f "$models_db"; fi
+  fi
+fi
 log "opening ${M_LABEL[sel]} in omp, jailed"
 holes | sed 's/^/  /' >&2
 jail "$omp_bin" "${omp_args[@]}"
