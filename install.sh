@@ -36,7 +36,7 @@ case $(uname -s) in
     say "only Linux and macOS are supported"; exit 1 ;;
 esac
 command -v omp >/dev/null ||
-  { say "omp isn't on your PATH. Install it first: https://github.com/can1357/oh-my-pi"; exit 1; }
+  { say "omp isn't on your PATH. Install its standalone binary first: curl -fsSL https://omp.sh/install | sh"; exit 1; }
 
 mkdir -p "$bin_dir" && ln -sf "$here/uncensored" "$bin_dir/uncensored" || { say "FAILED to link into $bin_dir"; exit 1; }
 say "linked $bin_dir/uncensored to $here/uncensored (git pull here updates it)"
