@@ -52,5 +52,5 @@ case ":$PATH:" in
 esac
 
 say "testing the jail:"
-"$here/uncensored" --check || { say "the jail test failed (FAIL lines above)"; exit 1; }
+"$here/uncensored" --check || { say "the jail test failed (see above)"; exit 1; }
 say "done. Add your model to $conf, then run: uncensored --check <model>, and: uncensored"

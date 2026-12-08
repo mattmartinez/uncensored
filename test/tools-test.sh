@@ -7,7 +7,9 @@
 #   control   plain omp --no-tools, no jail: shows what leaks (informational)
 #   closed    uncensored as installed: must offer no tools at all
 #   TOOLS     uncensored with TOOLS=read: must offer exactly "read"
-#   MCP       uncensored with MCP_CONFIG: must offer the MCP tool and nothing from the extension
+#   MCP       uncensored with MCP_CONFIG: must offer that server's tool and nothing else
+#   cache     uncensored twice with a model that thinks: the second chat must be one request,
+#             because omp's answer to "which thinking levels does it take" was kept
 #
 #   test/tools-test.sh        needs python3 and omp (plus bwrap and socat on Linux)
 set -uo pipefail
@@ -56,12 +58,12 @@ requests() { [[ -s $t/requests.log ]] && wc -l < "$t/requests.log" | tr -d ' ' |
 (cd "$t/project" && HOME=$fh tmo 120 omp --model fake/test --no-session --no-tools --offline -p "say ok" < /dev/null > "$t/out" 2>&1)
 echo "info  plain omp --no-tools offered: $(tools_seen)"
 
-run() {  # name, config lines...
+run() {  # name, config lines...; reasoning=yes in front makes the fake model one that thinks
   local name=$1; shift
   : > "$t/requests.log"
-  { printf '%s\n' "$@"; echo "model \"fake\" url=http://127.0.0.1:$port/v1 id=test reasoning=no"; } > "$t/config"
-  (cd "$t/project" && HOME=$fh UNCENSORED_CONFIG=$t/config UNCENSORED_STATE=$t/state UNCENSORED_PRINT="say ok" \
-     tmo 120 "$uncensored" < /dev/null > "$t/out-$name" 2>&1)
+  { printf '%s\n' "$@"; echo "model \"fake\" url=http://127.0.0.1:$port/v1 id=test reasoning=${reasoning:-no}"; } > "$t/config"
+  (cd "$t/project" && HOME=$fh UNCENSORED_CONFIG=$t/config UNCENSORED_STATE=$t/state UNCENSORED_CACHE=$t/cache \
+     UNCENSORED_PRINT="say ok" tmo 120 "$uncensored" < /dev/null > "$t/out-$name" 2>&1)
   local rc=$?
   (( rc == 0 )) || { fail "$name: uncensored exited $rc"; sed 's/^/      /' "$t/out-$name" | tail -5; return 1; }
   (( $(requests) > 0 )) || { fail "$name: no request reached the fake server"; return 1; }
@@ -77,10 +79,18 @@ fi
 mcp only_this > "$t/mcp.json"
 if run mcp "MCP_CONFIG=\"$t/mcp.json\"" "READ_DIRS=\"$here $py_root\""; then
   seen=$(tools_seen)
-  if [[ $seen == *only_this* && $seen != *from_* && $seen != *extension_probe* ]]; then
+  # every tool offered must be that server's: no built-in tool, nothing from the other sources
+  if "$py" -I -c 'import json,sys; t=json.loads(sys.argv[1]); sys.exit(0 if t and all("only_this" in x for x in t) else 1)' "$seen"; then
     pass "MCP_CONFIG: offered only its own MCP server's tool ($seen)"
   else
     fail "MCP_CONFIG: offered $seen"
+  fi
+fi
+if reasoning=yes run cache-first; then
+  echo "info  first chat with a model that thinks: $(requests) requests"
+  if reasoning=yes run cache-second; then
+    (( $(requests) == 1 )) && pass "cache: the second chat was one request" ||
+      fail "cache: the second chat was $(requests) requests (omp's model cache wasn't kept)"
   fi
 fi
 (( bad )) && echo "tools-test: FAILED" || echo "tools-test: all passed"
