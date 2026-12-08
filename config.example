@@ -1,4 +1,5 @@
-# uncensored config: ~/.config/uncensored/config. It's bash, read each time uncensored starts.
+# uncensored config: ~/.config/uncensored/config. It's bash, read each time uncensored starts,
+# outside the jail. So are key='!command', before= and after=. Treat it like a script.
 #
 # Out of the box omp can reach the model's server and nothing else: no tools, no extensions,
 # no MCP servers, none of your omp settings, no other network, no DNS, your home hidden and
@@ -39,7 +40,8 @@ SAVE_SESSIONS=yes
 # Anything else for omp, e.g. "--thinking high".
 OMP_FLAGS=""
 
-# The omp binary, if `command -v omp` finds a wrapper script instead.
+# The omp binary, if `command -v omp` finds a script instead (omp's bun or npm package can't
+# run in the jail; install the standalone binary next to it and put its path here).
 OMP_BIN=""
 
 # ---- models ----------------------------------------------------------------------------

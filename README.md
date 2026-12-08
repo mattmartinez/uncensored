@@ -30,7 +30,7 @@ omp 19.2.0 changed it to keep MCP servers and extensions out too, and on 19.4.5 
 
 ## Install
 
-Linux or macOS, with omp already installed.
+Linux or macOS, with omp's standalone binary already installed (`curl -fsSL https://omp.sh/install | sh`, `brew install can1357/tap/omp`, or your distro's package). omp's bun and npm packages are scripts that bun runs, and those can't run in the jail. If `omp` on your PATH is one of those, install the binary too and point `OMP_BIN` in the config at it. A mise install works as is.
 
 ```bash
 git clone https://github.com/mattmartinez/uncensored ~/.local/share/uncensored
@@ -47,6 +47,8 @@ model "gpt-oss 20B abliterated" url=http://127.0.0.1:8080/v1 id=gpt-oss-20b-abli
 
 `config.example` explains every setting, including `key='!command'` for API keys and `before=` / `after=` commands for servers that hold one model at a time.
 
+The config file is bash, and uncensored runs it each time it starts, outside the jail. So do `key='!command'`, `before=` and `after=`. Treat the config like a script: don't paste in lines you haven't read.
+
 ## Use
 
 ```bash
@@ -54,7 +56,8 @@ uncensored                 # pick a model
 uncensored gpt             # the first model whose label contains "gpt"
 uncensored --list
 uncensored --dry-run gpt   # what's open, and the omp command
-uncensored --check gpt     # test the jail, and that it can reach this model's server (wakes it, if it loads on demand)
+uncensored --check gpt     # test the jail, and that this model's server answers a request (wakes it, if it loads on demand)
+uncensored --help
 test/tools-test.sh         # which tools reach the model (needs python3)
 ```
 

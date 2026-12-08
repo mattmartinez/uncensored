@@ -5,7 +5,12 @@
 #   uncensored <text>           the first model whose label contains <text>
 #   uncensored --list           print your models and exit
 #   uncensored --dry-run [...]  print what would run, and which holes are open, and exit
-#   uncensored --check [...]    test the jail; with a model, also that its server is reachable
+#   uncensored --check [...]    test the jail; with a model, also that its server answers
+#   uncensored --help           this
+#
+# Environment: UNCENSORED_CONFIG, UNCENSORED_STATE and UNCENSORED_CACHE move the config file,
+# the saved chats and omp's model cache. UNCENSORED_PRINT="question" sends one message and
+# prints the reply instead of opening the chat.
 #
 # Closed by default: omp gets no tools, no extensions, no MCP servers and none of your omp
 # settings, and it can reach nothing but the model's server. No other network, no DNS, your
@@ -28,7 +33,10 @@ for a in "$@"; do
     --dry-run) mode=dry ;;
     --list) mode=list ;;
     --check) mode=check ;;
-    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)
+      awk 'NR > 1 && /^# Works with bash/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
+      echo "Your config: $CONFIG"
+      exit 0 ;;
     -*) die "unknown option $a (try --help)" ;;
     *) pick=$a ;;
   esac
@@ -120,14 +128,14 @@ add_endpoint() {  # host port -> E_*: where it is, and the address and port its 
   (( $2 < 1024 )) && E_INPORT[k]=$(( $2 + 10000 ))
   return 0
 }
-url_inside="" model_ep=-1
+url_inside=""
 if (( sel >= 0 )); then
   url=${M_URL[sel]}; scheme=${url%%://*}; rest=${url#*://}; hostport=${rest%%/*}
   path=""; [[ $rest == */* ]] && path=/${rest#*/}
   split_hostport "$hostport"
   [[ -n $HP_PORT ]] || { [[ $scheme == https ]] && HP_PORT=443 || HP_PORT=80; }
   [[ $HP_PORT =~ ^[0-9]+$ ]] || die "model \"${M_LABEL[sel]}\": can't read the port in $url"
-  add_endpoint "$HP_HOST" "$HP_PORT"; model_ep=0
+  add_endpoint "$HP_HOST" "$HP_PORT"
   url_inside=$url
   # Inside the Linux jail the URL points at the relay: a loopback host or an IP becomes the
   # relay's address, a host name stays (the jail's /etc/hosts points it at the relay, so TLS
@@ -164,9 +172,15 @@ omp_bin=${OMP_BIN:-$(command -v omp || true)}
 [[ -n $omp_bin ]] || die "omp is not on PATH (or set OMP_BIN in the config)"
 omp_bin=$(resolve "$omp_bin")
 if [[ $(head -c2 "$omp_bin" 2>/dev/null) == '#!' ]]; then
-  # a version manager's shim; the jail needs the real binary
-  real=$(mise which omp 2>/dev/null || true)
-  [[ -n $real ]] || die "$omp_bin is a script, not the omp binary; set OMP_BIN in the config"
+  # a script: mise's shim, which leads to the real binary, or omp's bun or npm package, which
+  # is a script all the way down and can't run in the jail
+  real=""; command -v mise >/dev/null && real=$(mise which omp 2>/dev/null || true)
+  if [[ -z $real ]]; then
+    case $omp_bin in
+      */node_modules/*) die "$omp_bin is omp's bun or npm package, which uncensored can't jail; install omp's standalone binary (curl -fsSL https://omp.sh/install | sh, or brew install can1357/tap/omp) and point OMP_BIN in the config at it" ;;
+      *) die "$omp_bin is a script, not the omp binary; set OMP_BIN in the config" ;;
+    esac
+  fi
   omp_bin=$(resolve "$real")
 fi
 omp_dir=$(dirname "$omp_bin")
@@ -345,12 +359,25 @@ probe() {
   cat <<'EOF'
 #!/bin/bash
 # uncensored --check: runs inside the jail
-real_home=$1 sample=$2 model_in=$3 model_port=$4 bad=0
+real_home=$1 sample=$2 model_url=${3%/} bad=0 server_bad=0
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; bad=1; }
 # fd 9, not 3: macOS's resolver keeps a guarded fd (3 here), and bash 3.2 moving the socket
 # onto it gets bash killed (EXC_GUARD), which would pass the DNS check even with DNS open
 tcp() { (exec 9<>"/dev/tcp/$1/$2") 2>/dev/null; }
+# the HTTP status a GET of $1 gets, or 000 for no reply. curl if there is one; without it, an
+# http:// URL gets a hand-made request (bash 3.2 can't time out the connect, the read it can)
+http_status() {
+  if command -v curl >/dev/null; then curl -s -o /dev/null -w '%{http_code}' --max-time 120 "$1"; return; fi
+  local rest=${1#http://} hp path line
+  [[ $1 == http://* ]] || { echo none; return; }
+  hp=${rest%%/*} path=/${rest#*/}; [[ $rest == */* ]] || path=/
+  line=$( { exec 9<>"/dev/tcp/${hp%:*}/${hp##*:}" || exit
+            printf 'GET %s HTTP/1.0\r\nHost: %s\r\n\r\n' "$path" "$hp" >&9
+            IFS= read -r -t 120 line <&9 && echo "$line"; } 2>/dev/null)
+  line=${line#HTTP/* }; line=${line%% *}
+  [[ $line =~ ^[0-9][0-9][0-9]$ ]] && echo "$line" || echo 000
+}
 tcp 1.1.1.1 443 && fail "reached 1.1.1.1:443" || pass "no internet (1.1.1.1:443 unreachable)"
 tcp example.com 80 && fail "looked up and reached example.com" || pass "no DNS (example.com unreachable)"
 if [[ -n $sample ]]; then
@@ -363,15 +390,27 @@ if touch "$f" 2>/dev/null; then rm -f "$f"; fail "can write to $real_home"; else
 if touch /usr/.uncensored-check-$$ 2>/dev/null; then rm -f /usr/.uncensored-check-$$; fail "can write to /usr"; else pass "can't write to /usr"; fi
 # the arguments after the fourth: folders outside your home that should be empty or missing
 seen=""
-for d in "${@:5}"; do [[ -n $(ls -A "$d" 2>/dev/null) ]] && seen="$seen $d"; done
-if (( $# > 4 )); then
-  [[ -z $seen ]] && pass "rest of the disk hidden (${*:5} are empty or missing)" || fail "can see into$seen"
+for d in "${@:4}"; do [[ -n $(ls -A "$d" 2>/dev/null) ]] && seen="$seen $d"; done
+if (( $# > 3 )); then
+  [[ -z $seen ]] && pass "rest of the disk hidden (${*:4} are empty or missing)" || fail "can see into$seen"
 fi
 touch "$HOME/ok" 2>/dev/null && pass "throwaway home is writable" || fail "throwaway home is not writable"
-if [[ -n $model_port ]]; then
-  tcp "$model_in" "$model_port" && pass "model server reachable ($model_in:$model_port)" || fail "model server NOT reachable ($model_in:$model_port)"
+if [[ -n $model_url ]]; then
+  # a real request, not just a connection: the Linux jail's relay takes the connection even
+  # when nothing is listening behind it. Any answer short of a server error counts (no key is
+  # sent, so 401 is fine).
+  code=$(http_status "$model_url/models")
+  case $code in
+    none) echo "FAIL  can't test $model_url without curl in the jail"; server_bad=1 ;;
+    000) echo "FAIL  model server NOT reachable (no HTTP reply from $model_url/models)"; server_bad=1 ;;
+    5*) echo "FAIL  model server answered HTTP $code ($model_url/models): it's up but broken"; server_bad=1 ;;
+    *) pass "model server answers (HTTP $code from $model_url/models)" ;;
+  esac
 fi
-exit $bad
+# 1: the jail leaks; 2: the jail holds but the model's server doesn't answer
+(( bad )) && exit 1
+(( server_bad )) && exit 2
+exit 0
 EOF
 }
 
@@ -515,16 +554,15 @@ if [[ $mode == check ]]; then
       others="$others $e"
     done
   fi
-  in_addr=""; port=""
-  if (( model_ep >= 0 )); then
-    if [[ $OS == Linux && $ALLOW_NET != all ]]; then in_addr=${E_IN[0]} port=${E_INPORT[0]}
-    else in_addr=${E_HOST[0]} port=${E_PORT[0]}; fi
-  fi
   log "checking the jail$( (( sel >= 0 )) && echo " for ${M_LABEL[sel]}")"
   # shellcheck disable=SC2086
-  jail /bin/bash "$tmp/probe.sh" "$HOME" "$sample" "$in_addr" "$port" $others
+  jail /bin/bash "$tmp/probe.sh" "$HOME" "$sample" "$url_inside" $others
   rc=$?
-  (( rc == 0 )) && log "the jail holds" || log "FAILED: the jail does not hold (see FAIL lines)"
+  case $rc in
+    0) log "the jail holds" ;;
+    2) log "the jail holds, but the model's server didn't answer (see the FAIL line)" ;;
+    *) log "FAILED: the jail does not hold (see FAIL lines)" ;;
+  esac
   exit "$rc"
 fi
 
