@@ -9,9 +9,10 @@
 #
 # Closed by default: omp gets no tools, no extensions, no MCP servers and none of your omp
 # settings, and it can reach nothing but the model's server. No other network, no DNS, your
-# home hidden, the filesystem read-only except a throwaway home. Linux uses bubblewrap and
-# socat, macOS uses sandbox-exec. Every hole has a setting in the config; see config.example.
-# Works with bash 3.2 (macOS's /bin/bash).
+# home hidden, nothing writable except a throwaway home. On Linux (bubblewrap and socat) omp
+# sees only /usr and /etc of your disk; on macOS (sandbox-exec) only your home is hidden. Every
+# hole has a setting in the config; see config.example.
+# Works with bash 3.2 (macOS's /bin/bash). Needs omp 19.2.0 or later.
 set -uo pipefail
 
 CONFIG=${UNCENSORED_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/uncensored/config}
@@ -170,12 +171,29 @@ if [[ $(head -c2 "$omp_bin" 2>/dev/null) == '#!' ]]; then
 fi
 omp_dir=$(dirname "$omp_bin")
 omp_ver=$("$omp_bin" --version 2>/dev/null | sed -n 's|^omp/||p' | head -1)
+# omp 19.2.0 changed what --no-tools turns off: MCP servers and extension tools too, not just
+# the built-in tools. The tool flags below count on that, so an older omp is refused.
+older_than() {  # is version $1 older than $2? both like 19.2.0
+  local IFS=. i a b
+  # shellcheck disable=SC2206
+  a=($1) b=($2)
+  for i in 0 1 2; do
+    (( 10#${a[i]:-0} < 10#${b[i]:-0} )) && return 0
+    (( 10#${a[i]:-0} > 10#${b[i]:-0} )) && return 1
+  done
+  return 1
+}
+if [[ $omp_ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && older_than "$omp_ver" 19.2.0; then
+  die "omp $omp_ver is too old: uncensored needs omp 19.2.0 or later, where --no-tools changed what it turns off"
+fi
 # omp unpacks native libraries per version. Your normal omp's copy is used read-only when it
 # has this version; otherwise uncensored keeps its own copy (about 140 MB) in $CACHE.
 if [[ -n $omp_ver && -d $HOME/.omp/natives/$omp_ver ]]; then natives=$HOME/.omp/natives natives_rw=""
 else natives=$CACHE/natives natives_rw=1; fi
 
-tools_flag=(--no-tools); [[ -n $TOOLS ]] && tools_flag=("--tools=$TOOLS")
+# --no-tools keeps MCP servers out as well, so MCP_CONFIG has to do without it. --tools= alone
+# names the built-in tools the model gets (none, when TOOLS is empty) and lets MCP servers load.
+tools_flag=(--no-tools); [[ -n $TOOLS || -n $MCP_CONFIG ]] && tools_flag=("--tools=$TOOLS")
 omp_args=()
 if (( sel >= 0 )); then
   omp_args=(--model "uncensored/${M_ID[sel]}" "${tools_flag[@]}" --no-extensions --offline)
@@ -211,7 +229,9 @@ holes() {  # what the jail lets through, one line per hole
   rd=$(echo $read_dirs $start_dir); wr=$(echo $write_dirs)
   echo "tools:      ${TOOLS:-none}"
   echo "network:    $net"
-  echo "can read:   ${rd:-nothing of yours}"
+  # sandbox-exec's profile below hides your home and nothing else
+  if [[ $OS == Darwin ]]; then echo "can read:   everything outside your home${rd:+, and $rd}"
+  else echo "can read:   ${rd:-nothing of yours}"; fi
   echo "can write:  ${wr:-nothing of yours}$( [[ $SAVE_SESSIONS == yes ]] && echo " (chats are saved in $STATE/sessions)")"
   echo "starts in:  ${start_dir:-an empty folder}"
   echo "MCP:        ${MCP_CONFIG:-none}"
@@ -232,7 +252,7 @@ if [[ $mode == dry ]]; then
 fi
 
 # ---- the throwaway home ------------------------------------------------------------------
-tmp="" relay_pids=""
+tmp="" relay_pids="" models_db=""
 after_cmd=""; (( sel >= 0 )) && [[ $mode == run ]] && after_cmd=${M_AFTER[sel]}
 cleanup() {
   local p pids
@@ -247,6 +267,20 @@ cleanup() {
       kill $pids 2>/dev/null
       for _ in $(seq 1 50); do kill -0 $pids 2>/dev/null || break; sleep 0.1; done
       kill -9 $pids 2>/dev/null
+    fi
+  fi
+  # Keep omp's model cache for the next chat, if omp finished writing it: no write-ahead log
+  # beside it (Linux), or an empty one (on macOS the file stays behind when omp closes it).
+  if [[ -n $models_db ]]; then
+    if [[ ! -s $models_db ]]; then
+      log "omp left no model cache to keep"
+    elif [[ -s ${models_db}-wal ]]; then
+      log "not keeping omp's model cache: omp didn't finish writing it (models.db-wal isn't empty)"
+    elif mkdir -p "$CACHE" && cp "$models_db" "$CACHE/models.db.$$" && mv -f "$CACHE/models.db.$$" "$CACHE/models.db"; then
+      log "kept omp's model cache in $CACHE/models.db"
+    else
+      log "FAILED to keep omp's model cache in $CACHE; the next chat asks the model its thinking levels again"
+      rm -f "$CACHE/models.db.$$"
     fi
   fi
   [[ -n $tmp && -d $tmp ]] && rm -rf -- "$tmp"
@@ -327,6 +361,12 @@ fi
 f=$real_home/.uncensored-check-$$
 if touch "$f" 2>/dev/null; then rm -f "$f"; fail "can write to $real_home"; else pass "can't write to $real_home"; fi
 if touch /usr/.uncensored-check-$$ 2>/dev/null; then rm -f /usr/.uncensored-check-$$; fail "can write to /usr"; else pass "can't write to /usr"; fi
+# the arguments after the fourth: folders outside your home that should be empty or missing
+seen=""
+for d in "${@:5}"; do [[ -n $(ls -A "$d" 2>/dev/null) ]] && seen="$seen $d"; done
+if (( $# > 4 )); then
+  [[ -z $seen ]] && pass "rest of the disk hidden (${*:5} are empty or missing)" || fail "can see into$seen"
+fi
 touch "$HOME/ok" 2>/dev/null && pass "throwaway home is writable" || fail "throwaway home is not writable"
 if [[ -n $model_port ]]; then
   tcp "$model_in" "$model_port" && pass "model server reachable ($model_in:$model_port)" || fail "model server NOT reachable ($model_in:$model_port)"
@@ -374,9 +414,16 @@ if [[ $OS == Linux ]]; then
       i=$((i + 1))
     done
   fi
+  # The jail's disk starts empty and gets /usr and /etc, read-only, plus the system's links
+  # (on some systems, folders) into /usr. Nothing else of yours is on it, /mnt, /srv, /opt and
+  # other drives included, unless a setting names it.
   bw=(--unshare-all --die-with-parent --clearenv
-      --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run --tmpfs /home)
-  [[ $HOME == /home/* ]] || bw+=(--tmpfs "$HOME")
+      --ro-bind /usr /usr --ro-bind /etc /etc --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run)
+  for d in /bin /sbin /lib /lib32 /lib64 /libx32; do
+    if [[ -L $d ]]; then bw+=(--symlink "$(readlink "$d")" "$d")
+    elif [[ -d $d ]]; then bw+=(--ro-bind "$d" "$d"); fi
+  done
+  bw+=(--tmpfs "$HOME")   # an empty stand-in for your home, wherever it is
   if [[ $ALLOW_NET == all ]]; then
     bw+=(--share-net --ro-bind-try /run/systemd/resolve /run/systemd/resolve)
   else
@@ -388,8 +435,8 @@ if [[ $OS == Linux ]]; then
   [[ $SAVE_SESSIONS == yes ]] && bw+=(--bind "$STATE/sessions" "$STATE/sessions")
   for d in $read_dirs $start_dir; do bw+=(--ro-bind "$d" "$d"); done
   for d in $write_dirs; do bw+=(--bind "$d" "$d"); done
-  # the empty stand-ins for /home (and your home) go read-only once everything is mounted
-  bw+=(--remount-ro /home); [[ $HOME == /home/* ]] || bw+=(--remount-ro "$HOME")
+  # the stand-in for your home and the jail's disk go read-only once everything is mounted
+  bw+=(--remount-ro "$HOME" --remount-ro /)
   bw+=(--setenv HOME "$tmp/home" --setenv PATH "/usr/local/bin:/usr/bin:/bin"
        --setenv XDG_CONFIG_HOME "$tmp/home/.config" --setenv XDG_DATA_HOME "$tmp/home/.local/share"
        --setenv XDG_CACHE_HOME "$tmp/home/.cache" --setenv XDG_STATE_HOME "$tmp/home/.local/state"
@@ -455,18 +502,43 @@ if [[ $mode == check ]]; then
     [[ -e $HOME/$e ]] || continue   # a name with a space got split
     case $opened in *" $e "*) ;; *) sample=$e; break ;; esac
   done
+  # on Linux the rest of the disk should be gone too: every folder at the top of it that isn't
+  # the system's and doesn't lead to a folder the jail was given
+  others=""
+  if [[ $OS == Linux ]]; then
+    for e in /*; do
+      case $e in /usr|/etc|/bin|/sbin|/lib|/lib32|/lib64|/libx32|/dev|/proc|/tmp|/run) continue ;; esac
+      [[ -d $e && ! -L $e && -n $(ls -A "$e" 2>/dev/null) ]] || continue
+      for d in "$HOME" "$omp_dir" "$natives" "$STATE" "$tmp" $read_dirs $write_dirs $start_dir; do
+        [[ $d/ == "$e"/* ]] && continue 2
+      done
+      others="$others $e"
+    done
+  fi
   in_addr=""; port=""
   if (( model_ep >= 0 )); then
     if [[ $OS == Linux && $ALLOW_NET != all ]]; then in_addr=${E_IN[0]} port=${E_INPORT[0]}
     else in_addr=${E_HOST[0]} port=${E_PORT[0]}; fi
   fi
   log "checking the jail$( (( sel >= 0 )) && echo " for ${M_LABEL[sel]}")"
-  jail /bin/bash "$tmp/probe.sh" "$HOME" "$sample" "$in_addr" "$port"
+  # shellcheck disable=SC2086
+  jail /bin/bash "$tmp/probe.sh" "$HOME" "$sample" "$in_addr" "$port" $others
   rc=$?
   (( rc == 0 )) && log "the jail holds" || log "FAILED: the jail does not hold (see FAIL lines)"
   exit "$rc"
 fi
 
+# The first time omp sees a model that thinks, it asks it which thinking levels it takes (6 to
+# 11 requests on omp 19.4.5) and remembers the answer in models.db. The home is thrown away, so
+# that one file is copied back in here and out again in cleanup. SAVE_SESSIONS=no keeps
+# nothing, this included.
+if [[ $SAVE_SESSIONS == yes ]]; then
+  models_db=$tmp/home/.omp/agent/models.db
+  if [[ -f $CACHE/models.db ]]; then
+    if cp "$CACHE/models.db" "$models_db"; then log "using omp's model cache from $CACHE/models.db"
+    else log "FAILED to copy $CACHE/models.db; omp asks the model its thinking levels again"; rm -f "$models_db"; fi
+  fi
+fi
 log "opening ${M_LABEL[sel]} in omp, jailed"
 holes | sed 's/^/  /' >&2
 jail "$omp_bin" "${omp_args[@]}"

@@ -10,7 +10,7 @@ I have a habit of opening omp, picking one of my uncensored models and forgettin
 |---|---|---|
 | Tools | No tools at all, including extension tools and MCP servers (see below) | `TOOLS="read,grep"` |
 | Network | Only the model's server. No DNS, nothing else | `ALLOW_NET="host:port ..."`, or `all` |
-| Your files | Home hidden, filesystem read-only. omp writes only to a throwaway home | `READ_DIRS`, `WRITE_DIRS` |
+| Your files | Home hidden, and omp writes only to a throwaway home. On Linux the rest of the disk is hidden too: omp sees `/usr` and `/etc` and nothing else | `READ_DIRS`, `WRITE_DIRS` |
 | Project config | omp starts in an empty folder | `START_DIR` |
 | MCP servers | None | `MCP_CONFIG` (its servers run inside the jail) |
 | Your omp setup | None of your omp settings, logins, extensions or other providers. omp knows about one model | `OMP_FLAGS` for anything else |
@@ -20,13 +20,13 @@ I have a habit of opening omp, picking one of my uncensored models and forgettin
 
 ## Why not just `omp --no-tools`
 
-`--no-tools` turns off omp's built-in tools. Tools from extensions and MCP servers still reach the model. `test/tools-test.sh` runs omp 19.1.0 against a fake model server that logs what omp offers. Plain `omp --no-tools` offered:
+Because that flag has already changed meaning once. `test/tools-test.sh` runs omp against a fake model server that logs what omp offers. On omp 19.1.0, plain `omp --no-tools` turned off the built-in tools and still offered:
 
 - a tool from an extension in `~/.omp/agent/extensions`
 - a tool from an MCP server in the starting folder's `.omp/mcp.json`
 - omp's own `report_issue` tool, unless you've said no to its auto-QA
 
-Per its docs, omp also picks up MCP servers from Claude Code, Codex, Cursor and other tools' configs. And `--offline` only keeps omp's helper features on the model's provider; it isn't a firewall.
+omp 19.2.0 changed it to keep MCP servers and extensions out too, and on 19.4.5 the same test shows plain `omp --no-tools` offering nothing. That's one flag between the model and your machine, and it only covers tools: omp still runs with your home, your logins and the whole network. `--offline` only keeps omp's helper features on the model's provider; it isn't a firewall.
 
 ## Install
 
@@ -62,7 +62,9 @@ test/tools-test.sh         # which tools reach the model (needs python3)
 
 Each chat gets a throwaway home in a private temporary folder. It holds an omp config with one model and nothing else, and it's deleted when omp exits. omp runs with `--no-tools --no-extensions --offline` from an empty folder.
 
-- **Linux:** [bubblewrap](https://github.com/containers/bubblewrap) runs omp with its own empty network, a read-only filesystem, and `/home`, `/tmp` and `/run` replaced by empty folders. A pair of socat relays connects the model's port, and only that port, through a socket file. A remote server's name is pointed at the relay in the jail's `/etc/hosts`, so TLS still checks the right name.
+One file outlives the chat: omp's model cache, where it remembers which thinking levels a model takes. Without it omp asks the model again at the start of every chat, 6 to 11 extra requests on omp 19.4.5. It's copied to `~/.cache/uncensored/models.db` when omp exits and back in before the next chat, outside the jail. With `SAVE_SESSIONS=no` it isn't kept either.
+
+- **Linux:** [bubblewrap](https://github.com/containers/bubblewrap) runs omp with its own empty network, on an empty disk that gets `/usr` and `/etc`, read-only, and nothing else. Your home, `/mnt`, `/srv`, `/opt` and other drives aren't there unless `READ_DIRS` or `WRITE_DIRS` names them. A pair of socat relays connects the model's port, and only that port, through a socket file. A remote server's name is pointed at the relay in the jail's `/etc/hosts`, so TLS still checks the right name.
 - **macOS:** `sandbox-exec` with a profile that denies all network except the model's port, denies reading your home and writing anywhere outside the throwaway home.
 
 The API key command, if you use one, runs outside the jail, so the jail never sees the file it comes from.
@@ -70,7 +72,8 @@ The API key command, if you use one, runs outside the jail, so the jail never se
 ## Limits
 
 - Tested on Linux (Arch) and macOS 27 (Apple silicon). On macOS, remote model servers and `ALLOW_NET` hosts haven't been tried yet.
-- Tested with omp 19.1.0. A later omp could add another way to load tools; `test/tools-test.sh` will show it.
+- Needs omp 19.2.0 or later; tested with 19.4.5. A later omp could change what its flags do again; `test/tools-test.sh` will show it.
+- On macOS only your home is hidden. Other drives, other users' folders and the rest of the disk stay readable, so a tool you turn on can read them.
 - On Linux, extra `ALLOW_NET` hosts need ports from 1024 up, because the jail can't listen below 1024. The model's own server can be on any port.
 - On macOS, sandbox-exec can't name a remote host, so a remote model server (or `ALLOW_NET` host) opens its port to every host. A server on localhost is exact. Apple marks sandbox-exec as deprecated.
 - This jails omp. It doesn't jail the server running the model. A stranger's modified weights deserve their own sandbox; mine runs llama-server as a systemd service with `DynamicUser`, `ProtectSystem=strict`, `ProtectHome` and `IPAddressAllow=localhost`.

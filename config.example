@@ -18,6 +18,8 @@ TOOLS=""
 ALLOW_NET=""
 
 # Your folders the jail may see, space-separated (no spaces in the names).
+# On Linux the jail sees /usr and /etc and nothing else, so list anything a tool or an MCP
+# server needs from /opt, /srv, /mnt or another drive. On macOS only your home is hidden.
 READ_DIRS=""     # read-only
 WRITE_DIRS=""    # read-write
 
@@ -30,7 +32,8 @@ START_DIR=""
 # so they also need READ_DIRS for their programs and ALLOW_NET for anything they call.
 MCP_CONFIG=""
 
-# Save chats in ~/.local/state/uncensored/sessions. "no": nothing is saved.
+# Save chats in ~/.local/state/uncensored/sessions. "no": nothing is saved, not even omp's
+# note of which thinking levels the model takes, so it asks the model again each chat.
 SAVE_SESSIONS=yes
 
 # Anything else for omp, e.g. "--thinking high".
