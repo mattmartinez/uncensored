@@ -8,8 +8,9 @@
 #   closed    uncensored as installed: must offer no tools at all
 #   TOOLS     uncensored with TOOLS=read: must offer exactly "read"
 #   MCP       uncensored with MCP_CONFIG: must offer that server's tool and nothing else
-#   cache     uncensored twice with a model that thinks: the second chat must be one request,
-#             because omp's answer to "which thinking levels does it take" was kept
+#   cache     uncensored twice with a model that thinks: omp's models.db must be kept after the
+#             first chat, and if this omp asked the model its thinking levels then (19.4.2 and
+#             later do), the second chat must be one request
 #
 #   test/tools-test.sh        needs python3 and omp (plus bwrap and socat on Linux)
 set -uo pipefail
@@ -86,11 +87,19 @@ if run mcp "MCP_CONFIG=\"$t/mcp.json\"" "READ_DIRS=\"$here $py_root\""; then
     fail "MCP_CONFIG: offered $seen"
   fi
 fi
+rm -f "$t/cache/models.db"   # the runs above kept one already
 if reasoning=yes run cache-first; then
-  echo "info  first chat with a model that thinks: $(requests) requests"
+  first=$(requests)
+  [[ -s $t/cache/models.db ]] && pass "cache: omp's models.db was kept after the chat" ||
+    fail "cache: no models.db in the cache folder after the chat"
   if reasoning=yes run cache-second; then
-    (( $(requests) == 1 )) && pass "cache: the second chat was one request" ||
-      fail "cache: the second chat was $(requests) requests (omp's model cache wasn't kept)"
+    if (( first == 1 )); then
+      echo "info  cache: this omp asked the model nothing extra on the first chat, so the second chat can't show the cache in use"
+    elif (( $(requests) == 1 )); then
+      pass "cache: the second chat was one request (the first was $first)"
+    else
+      fail "cache: the second chat was $(requests) requests, the first $first (omp's model cache wasn't used)"
+    fi
   fi
 fi
 (( bad )) && echo "tools-test: FAILED" || echo "tools-test: all passed"
